@@ -1,23 +1,23 @@
 module Legendator
   class Configuration
-    attr_accessor :provider, :model, :target_language,
+    attr_accessor :model, :target_language,
                   :max_tokens_per_chunk, :prompt_overhead, :temperature,
-                  :api_key, :openai_api_key, :openrouter_api_key
+                  :api_key
 
-    attr_reader :fallback_providers, :max_retries, :retry_base_delay
+    attr_reader :fallback_models, :max_retries, :retry_base_delay
+
+    # Sane default: cheap, 1M input context, 128k output ceiling.
+    DEFAULT_MODEL = "openai/gpt-5.6-luna".freeze
 
     def initialize
-      @provider             = ENV.fetch("DEFAULT_PROVIDER", "openai").to_sym
-      @model                = ENV.fetch("DEFAULT_MODEL", "gpt-4.1-mini")
+      @model                = ENV.fetch("DEFAULT_MODEL", DEFAULT_MODEL)
       @target_language      = ENV.fetch("DEFAULT_TARGET_LANGUAGE", "pt-BR")
       @max_tokens_per_chunk = ENV.fetch("MAX_TOKENS_PER_CHUNK", "6000").to_i
       @prompt_overhead      = ENV.fetch("PROMPT_OVERHEAD", "200").to_i
       @temperature          = ENV.fetch("TEMPERATURE", "0.1").to_f
       @api_key              = nil
-      @openai_api_key       = nil
-      @openrouter_api_key   = nil
-      @fallback_providers   = []
-      @max_retries          = 3        # retries per provider (total attempts = max_retries + 1)
+      @fallback_models      = []
+      @max_retries          = 3        # retries per model (total attempts = max_retries + 1)
       @retry_base_delay     = 2        # base delay in seconds for exponential backoff
     end
 
@@ -33,28 +33,19 @@ module Legendator
       @retry_base_delay = value
     end
 
-    def fallback_providers=(list)
-      raise Legendator::ConfigurationError, "fallback_providers must be an Array" unless list.is_a?(Array)
+    # Models tried in order when the primary model fails.
+    def fallback_models=(list)
+      raise Legendator::ConfigurationError, "fallback_models must be an Array" unless list.is_a?(Array)
       list.each_with_index do |entry, i|
-        raise Legendator::ConfigurationError, "fallback_providers[#{i}] must be a Hash with :provider key" unless entry.is_a?(Hash) && entry[:provider]
+        raise Legendator::ConfigurationError, "fallback_models[#{i}] must be a non-empty String" unless entry.is_a?(String) && !entry.strip.empty?
       end
-      @fallback_providers = list
+      @fallback_models = list
     end
 
-    # Resolve the API key for a given provider.
-    # Priority: generic api_key > provider-specific key > ENV variable
-    def api_key_for(provider)
-      provider = provider.to_sym
-      return @api_key if @api_key
-
-      case provider
-      when :openai
-        @openai_api_key || ENV["OPENAI_API_KEY"]
-      when :openrouter
-        @openrouter_api_key || ENV["OPENROUTER_API_KEY"]
-      else
-        ENV[Legendator::AiClient::PROVIDERS.dig(provider, :env_key)]
-      end
+    # The single OpenRouter key. Falls back to ENV when not configured.
+    def resolved_api_key
+      key = @api_key || ENV["OPENROUTER_API_KEY"]
+      key.to_s.empty? ? nil : key
     end
   end
 end

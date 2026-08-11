@@ -11,10 +11,6 @@ class TestConfiguration < Minitest::Test
 
   # ─── Defaults ───────────────────────────────────────
 
-  def test_default_provider
-    assert_kind_of Symbol, Legendator.configuration.provider
-  end
-
   def test_default_model
     assert_kind_of String, Legendator.configuration.model
     refute_empty Legendator.configuration.model
@@ -42,12 +38,10 @@ class TestConfiguration < Minitest::Test
 
   def test_configure_block
     Legendator.configure do |config|
-      config.provider = :openrouter
       config.model = "custom-model"
       config.target_language = "es"
     end
 
-    assert_equal :openrouter, Legendator.configuration.provider
     assert_equal "custom-model", Legendator.configuration.model
     assert_equal "es", Legendator.configuration.target_language
   end
@@ -74,48 +68,70 @@ class TestConfiguration < Minitest::Test
     refute_equal "totally-custom", Legendator.configuration.model
   end
 
-  # ─── api_key_for ────────────────────────────────────
+  # ─── resolved_api_key ───────────────────────────────
 
-  def test_api_key_for_returns_generic_key_when_set
-    Legendator.configure do |config|
-      config.api_key = "generic-key"
-      config.openai_api_key = "openai-specific"
-    end
+  def test_resolved_api_key_uses_configured_key
+    Legendator.configure { |config| config.api_key = "sk-or-configured" }
 
-    assert_equal "generic-key", Legendator.configuration.api_key_for(:openai)
-    assert_equal "generic-key", Legendator.configuration.api_key_for(:openrouter)
+    assert_equal "sk-or-configured", Legendator.configuration.resolved_api_key
   end
 
-  def test_api_key_for_returns_provider_specific_key
-    Legendator.configure do |config|
-      config.openai_api_key = "openai-specific"
-      config.openrouter_api_key = "openrouter-specific"
-    end
-
-    assert_equal "openai-specific", Legendator.configuration.api_key_for(:openai)
-    assert_equal "openrouter-specific", Legendator.configuration.api_key_for(:openrouter)
-  end
-
-  def test_api_key_for_falls_back_to_env
-    # ENV fallback is tested implicitly — if no config key is set
-    # and no ENV var is present, api_key_for returns nil
+  def test_resolved_api_key_falls_back_to_env
     Legendator.reset_configuration!
-    # Don't set any keys — result depends on ENV
-    key = Legendator.configuration.api_key_for(:openai)
-    # Should be either the ENV value or nil (no assertion on value,
-    # just that it doesn't raise)
-    assert_kind_of(String, key) if key
+
+    with_env("OPENROUTER_API_KEY" => "sk-or-from-env") do
+      assert_equal "sk-or-from-env", Legendator.configuration.resolved_api_key
+    end
+  end
+
+  def test_resolved_api_key_is_nil_when_nothing_is_set
+    Legendator.reset_configuration!
+
+    without_env("OPENROUTER_API_KEY") do
+      assert_nil Legendator.configuration.resolved_api_key
+    end
+  end
+
+  def test_resolved_api_key_treats_empty_string_as_missing
+    Legendator.configure { |config| config.api_key = "" }
+
+    without_env("OPENROUTER_API_KEY") do
+      assert_nil Legendator.configuration.resolved_api_key
+    end
+  end
+
+  # ─── fallback_models ────────────────────────────────
+
+  def test_fallback_models_defaults_to_empty
+    assert_equal [], Legendator.configuration.fallback_models
+  end
+
+  def test_fallback_models_accepts_list_of_slugs
+    Legendator.configure do |config|
+      config.fallback_models = ["deepseek/deepseek-v4-flash-0731", "openai/gpt-5-nano"]
+    end
+
+    assert_equal ["deepseek/deepseek-v4-flash-0731", "openai/gpt-5-nano"],
+                 Legendator.configuration.fallback_models
+  end
+
+  def test_fallback_models_rejects_non_array
+    assert_raises(Legendator::ConfigurationError) do
+      Legendator.configure { |config| config.fallback_models = "openai/gpt-5-nano" }
+    end
+  end
+
+  def test_fallback_models_rejects_blank_entries
+    assert_raises(Legendator::ConfigurationError) do
+      Legendator.configure { |config| config.fallback_models = ["openai/gpt-5-nano", "  "] }
+    end
   end
 
   # ─── Config Module Delegation ───────────────────────
 
   def test_config_module_delegates_to_configuration
-    Legendator.configure do |config|
-      config.provider = :openrouter
-      config.model = "delegated-model"
-    end
+    Legendator.configure { |config| config.model = "delegated-model" }
 
-    assert_equal :openrouter, Legendator::Config.provider
     assert_equal "delegated-model", Legendator::Config.model
   end
 

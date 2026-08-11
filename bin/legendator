@@ -17,8 +17,7 @@ require "legendator"
 #   legendator info <file.srt>
 #
 # Options:
-#   --provider=openai|openrouter
-#   --model=gpt-4.1-mini
+#   --model=openai/gpt-5.6-luna
 #   --lang=pt-BR
 #   --context="This is from Lord of the Rings"
 #   --max-tokens=3000
@@ -26,14 +25,13 @@ require "legendator"
 #
 # Examples:
 #   legendator translate test/fixtures/sample.srt --lang=pt-BR --context="Lord of the Rings opening narration"
-#   legendator translate test/fixtures/sample.srt --provider=openrouter --model=google/gemini-2.0-flash-001
+#   legendator translate test/fixtures/sample.srt --model=deepseek/deepseek-v4-flash-0731
 #   legendator dry-run test/fixtures/sample.srt
 #   legendator info test/fixtures/sample.srt
 # ──────────────────────────────────────────────────────
 
 def parse_options(args)
   options = {
-    provider: Legendator::Config.provider,
     model: Legendator::Config.model,
     lang: Legendator::Config.target_language,
     context: nil,
@@ -43,8 +41,6 @@ def parse_options(args)
 
   args.each do |arg|
     case arg
-    when /\A--provider=(.+)\z/
-      options[:provider] = $1.to_sym
     when /\A--model=(.+)\z/
       options[:model] = $1
     when /\A--lang=(.+)\z/
@@ -65,7 +61,6 @@ def cmd_translate(file, options)
   content = File.read(file)
 
   pipeline = Legendator::Pipeline.new(
-    provider: options[:provider],
     model: options[:model],
     target_language: options[:lang],
     context: options[:context],
@@ -84,7 +79,7 @@ def cmd_translate(file, options)
   puts "Output: #{output_file}"
   puts "Coverage: #{result.coverage[:coverage_percent]}%"
   puts "Tokens: #{result.token_usage[:input_tokens]} in / #{result.token_usage[:output_tokens]} out"
-  puts "Provider: #{result.provider} / #{result.model}"
+  puts "Model: #{result.model}"
   puts "=" * 50
 end
 
@@ -92,7 +87,6 @@ def cmd_dry_run(file, options)
   content = File.read(file)
 
   pipeline = Legendator::Pipeline.new(
-    provider: options[:provider],
     model: options[:model],
     target_language: options[:lang],
     context: options[:context],
@@ -107,7 +101,7 @@ def cmd_dry_run(file, options)
   puts "Subtitles: #{info[:subtitles]}"
   puts "Chunks: #{info[:chunks][:total_chunks]}"
   puts "Estimated tokens: ~#{info[:estimated_tokens][:total]}"
-  puts "Provider: #{info[:provider]} / #{info[:model]}"
+  puts "Model: #{info[:model]}"
   puts "Target: #{info[:target_language]}"
   puts ""
   puts "Chunk details:"
@@ -202,7 +196,6 @@ def cmd_debug(file, options)
       }
     },
     options: {
-      provider: options[:provider],
       model: options[:model],
       target_language: options[:lang],
       context: options[:context],
@@ -289,8 +282,7 @@ else
   puts "  legendator debug <file.srt> [options]      - Export debug JSON with all intermediate data"
   puts ""
   puts "Options:"
-  puts "  --provider=openai|openrouter"
-  puts "  --model=gpt-4.1-mini"
+  puts "  --model=openai/gpt-5.6-luna"
   puts "  --lang=pt-BR"
   puts "  --context=\"This is from Lord of the Rings\""
   puts "  --max-tokens=3000"

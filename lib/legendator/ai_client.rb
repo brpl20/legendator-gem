@@ -4,16 +4,10 @@ require "json"
 
 module Legendator
   class AiClient
-    PROVIDERS = {
-      openai: {
-        base_url: "https://api.openai.com/v1/responses",
-        env_key: "OPENAI_API_KEY"
-      },
-      openrouter: {
-        base_url: "https://openrouter.ai/api/v1/chat/completions",
-        env_key: "OPENROUTER_API_KEY"
-      }
-    }.freeze
+    # Everything goes through OpenRouter — it already proxies OpenAI, Google,
+    # DeepSeek and the rest behind one key and one wire format.
+    BASE_URL = "https://openrouter.ai/api/v1/chat/completions".freeze
+    ENV_KEY  = "OPENROUTER_API_KEY".freeze
 
     # HTTP status codes that are safe to retry
     RETRYABLE_STATUS_CODES = [429, 500, 502, 503, 504].freeze
@@ -41,27 +35,25 @@ module Legendator
       end
     end
 
-    # Raised after all retries for a provider are exhausted (signals Pipeline to try fallback)
+    # Raised after all retries for a model are exhausted (signals Pipeline to try fallback)
     class RetriesExhaustedError < Legendator::TranslationError
-      attr_reader :status_code, :provider
+      attr_reader :status_code, :model
 
-      def initialize(message, status_code: nil, provider: nil)
+      def initialize(message, status_code: nil, model: nil)
         @status_code = status_code
-        @provider = provider
+        @model = model
         super(message)
       end
     end
 
-    def initialize(provider: Config.provider, model: Config.model, api_key: nil)
-      @provider = provider.to_sym
+    def initialize(model: Config.model, api_key: nil)
       @model = model
-      @api_key = api_key || Legendator.configuration.api_key_for(@provider)
-      @base_url = PROVIDERS.dig(@provider, :base_url)
+      @api_key = api_key || Legendator.configuration.resolved_api_key
       @max_retries = Legendator.configuration.max_retries
       @retry_base_delay = Legendator.configuration.retry_base_delay
 
-      raise Legendator::ConfigurationError, "Unknown provider: #{@provider}" unless PROVIDERS.key?(@provider)
-      raise Legendator::ConfigurationError, "API key not set for #{@provider}. Set #{PROVIDERS.dig(@provider, :env_key)}" if @api_key.nil? || @api_key.empty?
+      raise Legendator::ConfigurationError, "Model not set" if @model.nil? || @model.to_s.strip.empty?
+      raise Legendator::ConfigurationError, "API key not set. Set #{ENV_KEY} or configure api_key" if @api_key.nil? || @api_key.empty?
     end
 
     # Send a translation request for a chunk of subtitles
@@ -99,8 +91,8 @@ module Legendator
             sleep(backoff_delay(attempt))
           else
             raise RetriesExhaustedError.new(
-              "#{@provider} network error after #{@max_retries} retries: #{e.class}",
-              provider: @provider
+              "#{@model} network error after #{@max_retries} retries: #{e.class}",
+              model: @model
             )
           end
         rescue ApiError => e
@@ -109,8 +101,8 @@ module Legendator
             sleep(backoff_delay(attempt))
           elsif RETRYABLE_STATUS_CODES.include?(e.status_code)
             raise RetriesExhaustedError.new(
-              "#{@provider} API error after #{@max_retries} retries (HTTP #{e.status_code})",
-              status_code: e.status_code, provider: @provider
+              "#{@model} API error after #{@max_retries} retries (HTTP #{e.status_code})",
+              status_code: e.status_code, model: @model
             )
           else
             raise
@@ -139,40 +131,25 @@ module Legendator
     end
 
     def execute_chat_request(system_prompt:, user_prompt:, temperature:)
-      uri = URI(@base_url)
+      uri = URI(BASE_URL)
 
-      body = if @provider == :openai
-        {
-          model: @model,
-          temperature: temperature,
-          input: [
-            { role: "system", content: [{ type: "input_text", text: system_prompt }] },
-            { role: "user", content: [{ type: "input_text", text: user_prompt }] }
-          ],
-          text: { format: { type: "json_object" } }
-        }
-      else
-        {
-          model: @model,
-          temperature: temperature,
-          messages: [
-            { role: "system", content: system_prompt },
-            { role: "user", content: user_prompt }
-          ],
-          response_format: { type: "json_object" }
-        }
-      end
-
-      headers = {
-        "Content-Type" => "application/json",
-        "Authorization" => "Bearer #{@api_key}"
+      body = {
+        model: @model,
+        temperature: temperature,
+        messages: [
+          { role: "system", content: system_prompt },
+          { role: "user", content: user_prompt }
+        ],
+        response_format: { type: "json_object" },
+        usage: { include: true }
       }
 
-      # OpenRouter specific headers
-      if @provider == :openrouter
-        headers["HTTP-Referer"] = "https://legendator.com.br"
-        headers["X-Title"] = "Legendator"
-      end
+      headers = {
+        "Content-Type"  => "application/json",
+        "Authorization" => "Bearer #{@api_key}",
+        "HTTP-Referer"  => "https://legendator.com.br",
+        "X-Title"       => "Legendator"
+      }
 
       # Configure SSL cert store without CRL checking (macOS/rbenv compatibility)
       cert_store = OpenSSL::X509::Store.new
@@ -195,29 +172,19 @@ module Legendator
       end
 
       parsed = JSON.parse(raw_response.body)
-      if @provider == :openai
-        choice = parsed.dig("output", 0, "content", 0, "text") || ""
-        usage = parsed["usage"] || {}
-        input_tokens = usage["input_tokens"] || 0
-        output_tokens = usage["output_tokens"] || 0
-        model = parsed["model"] || @model
-        cost = nil
-      else
-        choice = parsed.dig("choices", 0, "message", "content") || ""
-        usage = parsed["usage"] || {}
-        input_tokens = usage["prompt_tokens"] || 0
-        output_tokens = usage["completion_tokens"] || 0
-        model = parsed["model"] || @model
-        cost = usage["total_cost"]&.to_f
-      end
+      usage  = parsed["usage"] || {}
+
+      # OpenRouter reports the charged amount as usage.cost when usage accounting
+      # is requested; older responses used total_cost.
+      raw_cost = usage["cost"] || usage["total_cost"]
 
       Response.new(
-        content: choice,
-        input_tokens: input_tokens,
-        output_tokens: output_tokens,
-        model: model,
+        content: parsed.dig("choices", 0, "message", "content") || "",
+        input_tokens: usage["prompt_tokens"] || 0,
+        output_tokens: usage["completion_tokens"] || 0,
+        model: parsed["model"] || @model,
         raw: parsed,
-        cost: cost
+        cost: raw_cost&.to_f
       )
     end
 

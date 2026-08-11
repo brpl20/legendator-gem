@@ -1,28 +1,26 @@
 module Legendator
   class Pipeline
     Result = Struct.new(
-      :srt_content, :coverage, :token_usage, :chunks_info, :provider, :model, :cost, :consistency,
+      :srt_content, :coverage, :token_usage, :chunks_info, :model, :cost, :consistency,
       keyword_init: true
     )
 
     def initialize(
-      provider: Config.provider,
       model: Config.model,
       target_language: Config.target_language,
       context: nil,
       max_tokens_per_chunk: Config.max_tokens_per_chunk,
       api_key: nil,
       logger: nil,
-      fallback_providers: nil
+      fallback_models: nil
     )
-      @provider = provider.to_sym
       @model = model
       @target_language = target_language
       @context = context
       @max_tokens = max_tokens_per_chunk
       @api_key = api_key
       @logger = logger
-      @fallback_providers = fallback_providers || Legendator.configuration.fallback_providers || []
+      @fallback_models = fallback_models || Legendator.configuration.fallback_models || []
 
       @token_counter = TokenCounter.new(model: @model)
       @file_breaker = FileBreaker.new(
@@ -52,13 +50,8 @@ module Legendator
       chunks_info = @file_breaker.summary(chunks)
       log "     #{chunks_info[:total_chunks]} chunks, ~#{chunks_info[:total_tokens]} tokens total"
 
-      # Build provider chain: primary first, then fallbacks (excluding duplicates of the primary)
-      primary = { provider: @provider, model: @model, api_key: @api_key }
-      filtered_fallbacks = @fallback_providers.reject do |fb|
-        fb[:provider].to_sym == @provider && fb[:model] == @model
-      end
-      provider_chain = [primary] + filtered_fallbacks
-      active_provider = nil
+      # Build model chain: primary first, then fallbacks (excluding duplicates of the primary)
+      model_chain = [@model] + @fallback_models.reject { |m| m == @model }
       active_model = nil
       client = nil
 
@@ -67,14 +60,13 @@ module Legendator
       total_output_tokens = 0
       total_cost = 0.0
 
-      log "[3/7] Translating with #{@provider}/#{@model}..."
+      log "[3/7] Translating with #{@model}..."
 
       chunks.each_with_index do |chunk, i|
         chunk_text = @file_breaker.format_chunk(chunk)
         log "     Chunk #{i + 1}/#{chunks.size} (#{chunk.entries.size} subtitles, ~#{chunk.token_count} tokens)..."
 
-        result = translate_chunk_with_fallback(chunk_text, provider_chain)
-        active_provider = result[:active_provider]
+        result = translate_chunk_with_fallback(chunk_text, model_chain)
         active_model = result[:active_model]
         client = result[:client]
 
@@ -93,7 +85,7 @@ module Legendator
       end
 
       # Use the last successful client for repairs
-      client ||= AiClient.new(provider: @provider, model: @model, api_key: @api_key)
+      client ||= AiClient.new(model: @model, api_key: @api_key)
 
       log "[4/7] Repairing missing subtitles..."
       repair_result = repair_missing(client, texts, all_translations)
@@ -123,8 +115,7 @@ module Legendator
         original_srt: srt_content,
         translated_srt: srt_output,
         target_language: @target_language,
-        provider: @provider,
-        model: @model,
+        model: active_model || @model,
         api_key: @api_key
       )
       consistency = consistency_checker.run
@@ -146,7 +137,6 @@ module Legendator
           total_tokens: total_input_tokens + total_output_tokens
         },
         chunks_info: chunks_info,
-        provider: active_provider || @provider,
         model: active_model || @model,
         cost: total_cost,
         consistency: consistency
@@ -170,7 +160,6 @@ module Legendator
         subtitles: texts.size,
         chunks: chunks_info,
         estimated_tokens: request_estimate,
-        provider: @provider,
         model: @model,
         target_language: @target_language
       }
@@ -178,62 +167,46 @@ module Legendator
 
     private
 
-    # Try translating a chunk with the primary provider, falling back to alternatives on failure.
-    # Each provider in the chain gets full retry attempts (configured in AiClient) before
-    # moving to the next. Raises if ALL providers in the chain fail.
-    def translate_chunk_with_fallback(chunk_text, provider_chain)
-      errors_by_provider = []
+    # Try translating a chunk with the primary model, falling back to alternatives on failure.
+    # Each model in the chain gets full retry attempts (configured in AiClient) before
+    # moving to the next. Raises if ALL models in the chain fail.
+    def translate_chunk_with_fallback(chunk_text, model_chain)
+      errors_by_model = []
 
-      provider_chain.each_with_index do |provider_config, idx|
-        prov = provider_config[:provider].to_sym
-        mod = provider_config[:model] || @model
-        key = provider_config[:api_key]
-
+      model_chain.each_with_index do |mod, idx|
         begin
-          client = AiClient.new(provider: prov, model: mod, api_key: key)
+          client = AiClient.new(model: mod, api_key: @api_key)
           result = client.translate(
             chunk_text,
             target_language: @target_language,
             context: @context
           )
 
-          if idx > 0
-            log "     Fallback successful: using #{prov}/#{mod}"
-          end
+          log "     Fallback successful: using #{mod}" if idx > 0
 
           return {
             translations: result[:translations],
             response: result[:response],
             client: client,
-            active_provider: prov,
             active_model: mod
           }
-        rescue AiClient::RetriesExhaustedError => e
-          # All retries exhausted for this provider — cascade to next
-          errors_by_provider << { provider: prov, model: mod, error: sanitize_error(e) }
-          log_fallback(prov, mod, e, provider_chain, idx)
-        rescue Legendator::ConfigurationError => e
-          # Bad config (unknown provider, missing key) — cascade to next
-          errors_by_provider << { provider: prov, model: mod, error: sanitize_error(e) }
-          log_fallback(prov, mod, e, provider_chain, idx)
-        rescue Legendator::Error => e
-          # Known translation/parse errors — cascade to next
-          errors_by_provider << { provider: prov, model: mod, error: sanitize_error(e) }
-          log_fallback(prov, mod, e, provider_chain, idx)
+        rescue AiClient::RetriesExhaustedError, Legendator::ConfigurationError, Legendator::Error => e
+          # Retries exhausted, bad config, or a known translation/parse error — cascade to next
+          errors_by_model << { model: mod, error: sanitize_error(e) }
+          log_fallback(mod, e, model_chain, idx)
         end
         # Note: unexpected errors (NoMethodError, etc.) propagate immediately
       end
 
-      # All providers exhausted — use sanitized error summaries
-      error_details = errors_by_provider.map { |e| "#{e[:provider]}/#{e[:model]}: #{e[:error]}" }.join("; ")
+      # All models exhausted — use sanitized error summaries
+      error_details = errors_by_model.map { |e| "#{e[:model]}: #{e[:error]}" }.join("; ")
       raise Legendator::TranslationError,
-        "All providers failed. Tried #{provider_chain.size} provider(s): #{error_details}"
+        "All models failed. Tried #{model_chain.size} model(s): #{error_details}"
     end
 
-    def log_fallback(prov, mod, error, provider_chain, idx)
-      return unless idx < provider_chain.size - 1
-      next_prov = provider_chain[idx + 1]
-      log "     FALLBACK: #{prov}/#{mod} failed (#{sanitize_error(error)}). Trying #{next_prov[:provider]}/#{next_prov[:model] || @model}..."
+    def log_fallback(mod, error, model_chain, idx)
+      return unless idx < model_chain.size - 1
+      log "     FALLBACK: #{mod} failed (#{sanitize_error(error)}). Trying #{model_chain[idx + 1]}..."
     end
 
     # Strip potentially sensitive details (API response bodies, keys) from error messages

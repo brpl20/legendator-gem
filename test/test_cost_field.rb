@@ -30,8 +30,7 @@ class TestCostField < Minitest::Test
       coverage: { total_subtitles: 1, translated: 1 },
       token_usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 },
       chunks_info: { total_chunks: 1 },
-      provider: :openrouter,
-      model: "gpt-4.1-mini",
+      model: "openai/gpt-5.6-luna",
       cost: 0.005
     )
     assert_equal 0.005, result.cost

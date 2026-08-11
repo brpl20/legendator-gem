@@ -1,9 +1,5 @@
 module Legendator
   module Config
-    def self.provider
-      Legendator.configuration.provider
-    end
-
     def self.model
       Legendator.configuration.model
     end

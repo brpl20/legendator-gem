@@ -8,11 +8,10 @@ module Legendator
       alias_method :pass?, :pass
     end
 
-    def initialize(original_srt:, translated_srt:, target_language:, provider: nil, model: nil, api_key: nil)
+    def initialize(original_srt:, translated_srt:, target_language:, model: nil, api_key: nil)
       @original_srt = original_srt
       @translated_srt = translated_srt
       @target_language = target_language
-      @provider = provider
       @model = model
       @api_key = api_key
     end
@@ -62,7 +61,7 @@ module Legendator
     private
 
     def check_translation(structural_result)
-      return structural_result unless @provider && @model
+      return structural_result unless @model
 
       original_texts = SrtParser.new(@original_srt).extract_texts
       translated_texts = SrtParser.new(@translated_srt).extract_texts
@@ -76,7 +75,7 @@ module Legendator
         }
       end
 
-      client = AiClient.new(provider: @provider, model: @model, api_key: @api_key)
+      client = AiClient.new(model: @model, api_key: @api_key)
       prompt = build_verification_prompt(pairs)
 
       response = client.chat(

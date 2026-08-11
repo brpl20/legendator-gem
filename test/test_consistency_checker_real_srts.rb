@@ -30,7 +30,7 @@ class TestConsistencyCheckerRealSrts < Minitest::Test
     assert result.pass?, "Expected pass, errors: #{result.errors}"
   end
 
-  def test_run_passes_without_provider
+  def test_run_passes_without_model
     checker = Legendator::ConsistencyChecker.new(
       original_srt: @serie_original,
       translated_srt: @serie_translated,

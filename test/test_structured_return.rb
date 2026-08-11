@@ -171,8 +171,7 @@ class TestStructuredReturn < Minitest::Test
   def test_pipeline_dry_run
     content = fixture("serie-example.srt")
     pipeline = Legendator::Pipeline.new(
-      provider: :openai,
-      model: "gpt-4o-mini",
+      model: "openai/gpt-5.6-luna",
       target_language: "pt-BR",
       context: "Lord of the Rings"
     )
@@ -183,8 +182,7 @@ class TestStructuredReturn < Minitest::Test
     assert info[:subtitles] > 0
     assert info[:chunks][:total_chunks] > 0
     assert info[:estimated_tokens][:total] > 0
-    assert_equal :openai, info[:provider]
-    assert_equal "gpt-4o-mini", info[:model]
+    assert_equal "openai/gpt-5.6-luna", info[:model]
     assert_equal "pt-BR", info[:target_language]
   end
 end

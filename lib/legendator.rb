@@ -28,8 +28,8 @@ module Legendator
     # Yields the configuration for block-style setup.
     #
     #   Legendator.configure do |config|
-    #     config.provider = :openai
-    #     config.api_key  = "sk-..."
+    #     config.api_key = "sk-or-..."
+    #     config.model   = "openai/gpt-5.6-luna"
     #   end
     def configure
       yield(configuration)
@@ -78,13 +78,13 @@ module Legendator
     def build_pipeline(lang: nil, context: nil, **overrides)
       cfg = configuration
       Pipeline.new(
-        provider:             overrides[:provider]   || cfg.provider,
         model:                overrides[:model]      || cfg.model,
         target_language:      lang                   || cfg.target_language,
         context:              context,
         max_tokens_per_chunk: overrides[:max_tokens_per_chunk] || cfg.max_tokens_per_chunk,
         api_key:              overrides[:api_key],
-        fallback_providers:   overrides[:fallback_providers] || cfg.fallback_providers
+        logger:               overrides[:logger],
+        fallback_models:      overrides[:fallback_models] || cfg.fallback_models
       )
     end
   end

@@ -148,7 +148,7 @@ class TestConsistencyCheckerTranslation < Minitest::Test
     assert_equal false, result[2]
   end
 
-  def test_run_skips_ai_check_when_no_provider
+  def test_run_skips_ai_check_when_no_model
     checker = Legendator::ConsistencyChecker.new(
       original_srt: @original_srt,
       translated_srt: @translated_srt,
