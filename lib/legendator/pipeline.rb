@@ -2,6 +2,7 @@ module Legendator
   class Pipeline
     Result = Struct.new(
       :srt_content, :coverage, :token_usage, :chunks_info, :model, :cost, :consistency,
+      :glossary,
       keyword_init: true
     )
 
@@ -12,7 +13,9 @@ module Legendator
       max_tokens_per_chunk: Config.max_tokens_per_chunk,
       api_key: nil,
       logger: nil,
-      fallback_models: nil
+      fallback_models: nil,
+      concurrency: nil,
+      glossary: :build
     )
       @model = model
       @target_language = target_language
@@ -20,7 +23,11 @@ module Legendator
       @max_tokens = max_tokens_per_chunk
       @api_key = api_key
       @logger = logger
+      @logger_mutex = Mutex.new
       @fallback_models = fallback_models || Legendator.configuration.fallback_models || []
+      @concurrency = concurrency || Legendator.configuration.concurrency
+      # :build => derive one, nil/false => skip, a Glossary::Result => reuse it
+      @glossary = glossary
 
       @token_counter = TokenCounter.new(model: @model)
       @file_breaker = FileBreaker.new(
@@ -52,39 +59,40 @@ module Legendator
 
       # Build model chain: primary first, then fallbacks (excluding duplicates of the primary)
       model_chain = [@model] + @fallback_models.reject { |m| m == @model }
-      active_model = nil
-      client = nil
 
-      all_translations = {}
       total_input_tokens = 0
       total_output_tokens = 0
       total_cost = 0.0
 
-      log "[3/7] Translating with #{@model}..."
+      glossary = resolve_glossary(texts)
+      if glossary && !glossary.empty?
+        total_input_tokens += glossary.input_tokens
+        total_output_tokens += glossary.output_tokens
+        total_cost += glossary.cost.to_f
+      end
 
-      chunks.each_with_index do |chunk, i|
-        chunk_text = @file_breaker.format_chunk(chunk)
-        log "     Chunk #{i + 1}/#{chunks.size} (#{chunk.entries.size} subtitles, ~#{chunk.token_count} tokens)..."
+      log "[3/7] Translating #{chunks.size} chunks with #{@model} (#{@concurrency} at a time)..."
+      results = translate_chunks(chunks, model_chain, chunk_context(glossary))
 
-        result = translate_chunk_with_fallback(chunk_text, model_chain)
-        active_model = result[:active_model]
-        client = result[:client]
-
+      # Merge in chunk order, on this thread only — the worker threads never
+      # touch shared state, so ordering and totals stay deterministic.
+      all_translations = {}
+      active_model = nil
+      client = nil
+      results.each_with_index do |result, i|
         all_translations.merge!(result[:translations])
         total_input_tokens += result[:response].input_tokens
         total_output_tokens += result[:response].output_tokens
-
         if result[:response].cost
           total_cost += result[:response].cost
         else
           log "     Warning: no cost data returned for chunk #{i + 1}"
         end
-
-        # Rate limit: small delay between chunks
-        sleep(0.5) if i < chunks.size - 1
+        active_model ||= result[:active_model]
+        client ||= result[:client]
       end
 
-      # Use the last successful client for repairs
+      # Use a successful client for repairs
       client ||= AiClient.new(model: @model, api_key: @api_key)
 
       log "[4/7] Repairing missing subtitles..."
@@ -139,7 +147,8 @@ module Legendator
         chunks_info: chunks_info,
         model: active_model || @model,
         cost: total_cost,
-        consistency: consistency
+        consistency: consistency,
+        glossary: glossary
       )
     end
 
@@ -167,10 +176,90 @@ module Legendator
 
     private
 
+    # Derive the glossary, reuse one that was passed in, or skip entirely.
+    def resolve_glossary(texts)
+      return nil unless @glossary
+      return @glossary if @glossary.is_a?(Glossary::Result)
+
+      log "[2.5/7] Reading the whole file to fix terms across chunks..."
+      result = Glossary.new(
+        texts,
+        target_language: @target_language,
+        model: @model,
+        api_key: @api_key,
+        context: @context,
+        token_counter: @token_counter
+      ).build
+
+      if result.empty?
+        log "     No glossary produced — translating without one"
+      else
+        log "     #{result.terms.size} terms fixed#{result.title.empty? ? '' : " (#{result.title})"}"
+      end
+
+      result
+    end
+
+    # The user's own context always wins; the glossary is appended under it.
+    def chunk_context(glossary)
+      parts = []
+      parts << @context if @context && !@context.strip.empty?
+      parts << glossary.to_prompt if glossary && !glossary.empty?
+      parts.empty? ? nil : parts.join("\n\n")
+    end
+
+    # Translate every chunk, at most @concurrency in flight. Chunks are
+    # independent by construction, so this is pure wall-clock savings: a
+    # 7-chunk film went from 7 serial round trips to 2 waves.
+    #
+    # Net::HTTP releases the GVL while waiting on the socket, so plain threads
+    # are enough — no need for a process pool.
+    def translate_chunks(chunks, model_chain, context)
+      return [] if chunks.empty?
+
+      queue = Queue.new
+      chunks.each_with_index { |chunk, i| queue << [chunk, i] }
+
+      results = Array.new(chunks.size)
+      failure = nil
+      failure_mutex = Mutex.new
+
+      workers = [@concurrency, chunks.size].min
+      threads = Array.new(workers) do
+        Thread.new do
+          loop do
+            chunk, i = begin
+              queue.pop(true)
+            rescue ThreadError
+              break
+            end
+
+            # Another chunk already failed for good — stop burning tokens.
+            break if failure_mutex.synchronize { !failure.nil? }
+
+            begin
+              log "     Chunk #{i + 1}/#{chunks.size} (#{chunk.entries.size} subtitles, ~#{chunk.token_count} tokens)..."
+              results[i] = translate_chunk_with_fallback(
+                @file_breaker.format_chunk(chunk), model_chain, context
+              )
+            rescue StandardError => e
+              failure_mutex.synchronize { failure ||= e }
+              break
+            end
+          end
+        end
+      end
+      threads.each(&:join)
+
+      raise failure if failure
+
+      results
+    end
+
     # Try translating a chunk with the primary model, falling back to alternatives on failure.
     # Each model in the chain gets full retry attempts (configured in AiClient) before
     # moving to the next. Raises if ALL models in the chain fail.
-    def translate_chunk_with_fallback(chunk_text, model_chain)
+    def translate_chunk_with_fallback(chunk_text, model_chain, context = @context)
       errors_by_model = []
 
       model_chain.each_with_index do |mod, idx|
@@ -179,7 +268,7 @@ module Legendator
           result = client.translate(
             chunk_text,
             target_language: @target_language,
-            context: @context
+            context: context
           )
 
           log "     Fallback successful: using #{mod}" if idx > 0
@@ -269,8 +358,11 @@ module Legendator
       { input_tokens: total_input, output_tokens: total_output, cost: total_cost }
     end
 
+    # Serialised: worker threads log concurrently and a user-supplied logger
+    # (often a bare puts) would otherwise interleave mid-line.
     def log(message)
-      @logger&.call(message)
+      return unless @logger
+      @logger_mutex.synchronize { @logger.call(message) }
     end
   end
 end

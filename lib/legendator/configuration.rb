@@ -4,7 +4,7 @@ module Legendator
                   :max_tokens_per_chunk, :prompt_overhead, :temperature,
                   :api_key
 
-    attr_reader :fallback_models, :max_retries, :retry_base_delay
+    attr_reader :fallback_models, :max_retries, :retry_base_delay, :concurrency
 
     # Sane default: cheap, 1M input context, 128k output ceiling.
     DEFAULT_MODEL = "openai/gpt-5.6-luna".freeze
@@ -19,6 +19,7 @@ module Legendator
       @fallback_models      = []
       @max_retries          = 3        # retries per model (total attempts = max_retries + 1)
       @retry_base_delay     = 2        # base delay in seconds for exponential backoff
+      @concurrency          = ENV.fetch("CONCURRENCY", "4").to_i  # chunks in flight at once
     end
 
     def max_retries=(value)
@@ -31,6 +32,14 @@ module Legendator
       value = value.to_f
       raise Legendator::ConfigurationError, "retry_base_delay must be between 0.1 and 30 (got #{value})" unless value >= 0.1 && value <= 30
       @retry_base_delay = value
+    end
+
+    # Chunks translated at the same time. Higher is faster but courts 429s;
+    # the per-model retry with backoff absorbs the occasional one.
+    def concurrency=(value)
+      value = value.to_i
+      raise Legendator::ConfigurationError, "concurrency must be between 1 and 16 (got #{value})" unless (1..16).include?(value)
+      @concurrency = value
     end
 
     # Models tried in order when the primary model fails.

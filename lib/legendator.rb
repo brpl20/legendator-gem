@@ -14,6 +14,7 @@ require_relative "legendator/token_counter"
 require_relative "legendator/file_breaker"
 require_relative "legendator/ai_client"
 require_relative "legendator/srt_reconstructor"
+require_relative "legendator/glossary"
 require_relative "legendator/pipeline"
 require_relative "legendator/consistency_checker"
 
@@ -84,7 +85,9 @@ module Legendator
         max_tokens_per_chunk: overrides[:max_tokens_per_chunk] || cfg.max_tokens_per_chunk,
         api_key:              overrides[:api_key],
         logger:               overrides[:logger],
-        fallback_models:      overrides[:fallback_models] || cfg.fallback_models
+        fallback_models:      overrides[:fallback_models] || cfg.fallback_models,
+        concurrency:          overrides[:concurrency],
+        glossary:             overrides.fetch(:glossary, :build)
       )
     end
   end
