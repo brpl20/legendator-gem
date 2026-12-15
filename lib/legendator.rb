@@ -4,6 +4,20 @@ module Legendator
   class ConfigurationError < Error; end
   class TranslationError < Error; end
   class ParseError < Error; end
+
+  # Strings that cross into the library (CLI args, user context) may arrive as
+  # BINARY/US-ASCII when the process runs without a UTF-8 locale. Mixing those
+  # with UTF-8 text raises Encoding::CompatibilityError deep inside a prompt
+  # build, so normalise once at the boundary.
+  def self.to_utf8(value)
+    return value if value.nil?
+
+    str = value.to_s.dup.force_encoding(Encoding::UTF_8)
+    return str if str.valid_encoding?
+
+    value.to_s.dup.force_encoding(Encoding::Windows_1252)
+         .encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: "?")
+  end
 end
 
 require_relative "legendator/version"
@@ -13,7 +27,9 @@ require_relative "legendator/srt_parser"
 require_relative "legendator/token_counter"
 require_relative "legendator/file_breaker"
 require_relative "legendator/ai_client"
+require_relative "legendator/line_wrapper"
 require_relative "legendator/srt_reconstructor"
+require_relative "legendator/alignment_checker"
 require_relative "legendator/glossary"
 require_relative "legendator/pipeline"
 require_relative "legendator/consistency_checker"

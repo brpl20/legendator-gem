@@ -203,12 +203,16 @@ module Legendator
       }
 
       lang = lang_names[target_language] || target_language
+      context = Legendator.to_utf8(context)
 
       prompt = <<~PROMPT
         You are a professional subtitle translator. Translate subtitles to #{lang}.
 
         Rules:
         - Maintain the exact same ID numbers
+        - Return exactly one entry per input ID: never merge a subtitle into the previous or next one,
+          even when a sentence continues across IDs, and never split one. Each ID holds only the
+          translation of its own text, so the output has the same IDs, in the same order, as the input
         - Translate naturally, as spoken dialogue (not literal/robotic)
         - Keep proper nouns (character names, place names) as they are commonly known in #{lang}
         - Preserve line breaks within subtitles using <br> placeholder

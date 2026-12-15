@@ -19,8 +19,14 @@ module Legendator
     # stops being cheap; a sample spread across the film covers late arrivals.
     MAX_SAMPLE_TOKENS = 60_000
 
-    Result = Struct.new(:title, :summary, :terms, :input_tokens, :output_tokens, :cost,
+    # error: nil on success, else a short "Class: message" explaining why the
+    # glossary is empty — the pipeline surfaces it instead of failing silently.
+    Result = Struct.new(:title, :summary, :terms, :input_tokens, :output_tokens, :cost, :error,
                         keyword_init: true) do
+      def failed?
+        !error.nil?
+      end
+
       def empty?
         terms.nil? || terms.empty?
       end
@@ -47,16 +53,17 @@ module Legendator
     end
 
     def initialize(texts, target_language:, model: nil, api_key: nil, context: nil, token_counter: nil)
-      @texts = texts
+      @texts = texts.transform_values { |t| Legendator.to_utf8(t) }
       @target_language = target_language
       @model = model || Config.model
       @api_key = api_key
-      @context = context
+      @context = Legendator.to_utf8(context)
       @token_counter = token_counter || TokenCounter.new(model: @model)
     end
 
     # Never raises: a failed glossary must degrade to "translate without one",
-    # not kill a job the customer already paid for.
+    # not kill a job the customer already paid for. The reason is kept in
+    # Result#error so the caller can warn loudly instead of failing silently.
     def build
       response = client.chat(
         system_prompt: system_prompt,
@@ -65,6 +72,8 @@ module Legendator
       )
 
       parsed = parse(response.content)
+      raise ParseError, "glossary response was not valid JSON" if parsed.empty?
+
       Result.new(
         title: parsed["title"].to_s,
         summary: parsed["summary"].to_s,
@@ -73,11 +82,19 @@ module Legendator
         output_tokens: response.output_tokens,
         cost: response.cost
       )
-    rescue StandardError
-      Result.new(title: "", summary: "", terms: [], input_tokens: 0, output_tokens: 0, cost: 0.0)
+    rescue StandardError => e
+      Result.new(title: "", summary: "", terms: [], input_tokens: 0, output_tokens: 0, cost: 0.0,
+                 error: describe(e))
     end
 
     private
+
+    # Short and key-free: API errors only carry the status code.
+    def describe(error)
+      msg = error.message.to_s
+      msg = "#{msg[0, 120]}..." if msg.length > 120
+      "#{error.class}: #{msg}"
+    end
 
     def client
       @client ||= AiClient.new(model: @model, api_key: @api_key)

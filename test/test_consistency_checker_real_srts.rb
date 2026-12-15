@@ -30,14 +30,17 @@ class TestConsistencyCheckerRealSrts < Minitest::Test
     assert result.pass?, "Expected pass, errors: #{result.errors}"
   end
 
-  def test_run_passes_without_model
+  # This pair was produced by the old pipeline: structure is perfect, but from
+  # cue 160 every line sits one cue early. It used to "pass"; now it must not.
+  def test_run_catches_the_shift_in_the_real_serie_pair
     checker = Legendator::ConsistencyChecker.new(
       original_srt: @serie_original,
       translated_srt: @serie_translated,
       target_language: "pt-BR"
     )
     result = checker.run
-    assert result.pass?
+    refute result.pass?
+    assert(result.errors.any? { |e| e.include?("misalignment") }, result.errors.inspect)
     assert_empty result.sample_details
   end
 

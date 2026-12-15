@@ -19,7 +19,7 @@ module Legendator
     )
       @model = model
       @target_language = target_language
-      @context = context
+      @context = Legendator.to_utf8(context)
       @max_tokens = max_tokens_per_chunk
       @api_key = api_key
       @logger = logger
@@ -37,6 +37,9 @@ module Legendator
     end
 
     MAX_REPAIR_ATTEMPTS = 2
+    # A misaligned batch is redone in halves; stop splitting at this size or depth.
+    MIN_REALIGN_BATCH = 8
+    MAX_REALIGN_DEPTH = 4
 
     # Run the full pipeline on an SRT file
     def run(srt_content)
@@ -131,7 +134,8 @@ module Legendator
       if consistency.pass?
         log "     Consistency check passed"
       else
-        log "     Consistency check FAILED: #{consistency.errors.join('; ')}"
+        log "     !!! CONSISTENCY CHECK FAILED — review before using this file !!!"
+        consistency.errors.each { |e| log "     - #{e}" }
       end
 
       log "[7/7] Done!"
@@ -191,7 +195,10 @@ module Legendator
         token_counter: @token_counter
       ).build
 
-      if result.empty?
+      if result.failed?
+        log "     WARNING: glossary step failed (#{result.error}) — translating WITHOUT a glossary; " \
+            "terms may drift between chunks"
+      elsif result.empty?
         log "     No glossary produced — translating without one"
       else
         log "     #{result.terms.size} terms fixed#{result.title.empty? ? '' : " (#{result.title})"}"
@@ -239,9 +246,7 @@ module Legendator
 
             begin
               log "     Chunk #{i + 1}/#{chunks.size} (#{chunk.entries.size} subtitles, ~#{chunk.token_count} tokens)..."
-              results[i] = translate_chunk_with_fallback(
-                @file_breaker.format_chunk(chunk), model_chain, context
-              )
+              results[i] = translate_batch(chunk.entries, model_chain, context, "Chunk #{i + 1}")
             rescue StandardError => e
               failure_mutex.synchronize { failure ||= e }
               break
@@ -254,6 +259,57 @@ module Legendator
       raise failure if failure
 
       results
+    end
+
+    # Translate a batch and check that every translation still sits on its own
+    # cue. If the model merged two cues and renumbered the rest (see
+    # AlignmentChecker), keep what came before the damage and redo the rest in
+    # halves — smaller batches give the model less room to drift.
+    def translate_batch(entries, model_chain, context, label, depth = 0)
+      chunk = FileBreaker::Chunk.new(entries: entries, token_count: 0)
+      result = translate_chunk_with_fallback(@file_breaker.format_chunk(chunk), model_chain, context)
+
+      checker = AlignmentChecker.new(entries, result[:translations])
+      start = checker.first_suspect_id
+      return result unless start
+
+      reasons = checker.issues.map(&:message).join("; ")
+      if entries.size <= MIN_REALIGN_BATCH || depth >= MAX_REALIGN_DEPTH
+        log "     WARNING: #{label}: still misaligned after #{depth} retry level(s): #{reasons}"
+        return result
+      end
+
+      redo_ids = entries.keys.sort.select { |id| id >= start }
+      log "     #{label}: #{reasons}. Retranslating #{redo_ids.size} subtitle(s) from ID #{start} in smaller batches"
+
+      kept = result[:translations].select { |id, _| entries.key?(id) && id < start }
+      parts = redo_ids.each_slice((redo_ids.size / 2.0).ceil).map do |ids|
+        translate_batch(entries.slice(*ids), model_chain, context, label, depth + 1)
+      end
+
+      combine(result, kept, parts, redo_ids)
+    end
+
+    # Merge sub-batch results; token and cost totals include the discarded try.
+    def combine(first, kept, parts, redo_ids)
+      all = [first] + parts
+      responses = all.map { |r| r[:response] }
+      costs = responses.map(&:cost)
+      response = AiClient::Response.new(
+        content: "",
+        input_tokens: responses.sum(&:input_tokens),
+        output_tokens: responses.sum(&:output_tokens),
+        model: first[:response].model,
+        raw: {},
+        cost: costs.compact.empty? ? nil : costs.sum(&:to_f)
+      )
+      allowed = redo_ids.to_h { |id| [id, true] }
+      translations = parts.each_with_object(kept.dup) do |r, h|
+        h.merge!(r[:translations].select { |id, _| allowed.key?(id) })
+      end
+
+      { translations: translations, response: response,
+        client: first[:client], active_model: first[:active_model] }
     end
 
     # Try translating a chunk with the primary model, falling back to alternatives on failure.

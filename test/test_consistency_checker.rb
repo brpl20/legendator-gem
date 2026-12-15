@@ -148,10 +148,13 @@ class TestConsistencyCheckerTranslation < Minitest::Test
     assert_equal false, result[2]
   end
 
+  # The serie fixture pair is shifted from cue 160 (see test_alignment.rb), so
+  # an aligned synthetic pair is used to prove the AI step is skipped.
   def test_run_skips_ai_check_when_no_model
+    source = synthetic_source(30)
     checker = Legendator::ConsistencyChecker.new(
-      original_srt: @original_srt,
-      translated_srt: @translated_srt,
+      original_srt: build_srt(source),
+      translated_srt: build_srt(source.transform_values { |t| fake_translate(t) }),
       target_language: "pt-BR"
     )
     result = checker.run
