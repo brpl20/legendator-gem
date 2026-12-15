@@ -9,6 +9,11 @@ end
 
 require "legendator"
 
+# Without a UTF-8 locale (LANG unset, cron, launchd, ssh) Ruby reads ARGV and
+# files as US-ASCII/BINARY, and an accented --context breaks prompt building.
+Encoding.default_external = Encoding::UTF_8
+ARGV.map! { |arg| Legendator.to_utf8(arg) }
+
 # ─── CLI ─────────────────────────────────────────────
 #
 # Usage:
@@ -80,7 +85,16 @@ def cmd_translate(file, options)
   puts "Coverage: #{result.coverage[:coverage_percent]}%"
   puts "Tokens: #{result.token_usage[:input_tokens]} in / #{result.token_usage[:output_tokens]} out"
   puts "Model: #{result.model}"
+  puts "Consistency: #{result.consistency.pass? ? 'passed' : 'FAILED'}"
+  puts "Glossary: FAILED (#{result.glossary.error})" if result.glossary&.failed?
   puts "=" * 50
+
+  return if result.consistency.pass?
+
+  warn ""
+  warn "CONSISTENCY CHECK FAILED — #{output_file} was written but needs review:"
+  result.consistency.errors.each { |e| warn "  - #{e}" }
+  exit 2
 end
 
 def cmd_dry_run(file, options)

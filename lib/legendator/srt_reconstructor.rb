@@ -14,8 +14,9 @@ module Legendator
         timestamp = @timestamps[id]
         text = @translations[id] || @original_texts[id] || "[TRANSLATION MISSING]"
 
-        # Replace <br> placeholder back to real newlines
-        text = text.gsub("<br>", "\n")
+        # <br> placeholders become real line breaks; over-long or single-line
+        # dialogue cues are re-wrapped to at most 2 lines of ~42 characters.
+        text = LineWrapper.wrap(text)
 
         blocks << "#{id}\n#{timestamp}\n#{text}"
       end

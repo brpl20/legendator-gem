@@ -20,7 +20,21 @@ module Legendator
       result = check_structure
       return result unless result.pass?
 
+      result = check_alignment
+      return result unless result.pass?
+
       check_translation(result)
+    end
+
+    # Structure can be perfect while every line sits one cue early (a merge
+    # followed by renumbering). Compare each translation against its own
+    # source line and fail loudly when a run of them fits the neighbour better.
+    def check_alignment
+      original = SrtParser.new(@original_srt).extract_texts
+      translated = SrtParser.new(@translated_srt).extract_texts
+      errors = AlignmentChecker.new(original, translated).issues.map(&:message)
+
+      Result.new(pass: errors.empty?, errors: errors, sample_details: [])
     end
 
     def check_structure
